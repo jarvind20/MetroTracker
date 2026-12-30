@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DC rail waits right now</title>
+<style>
+:root { color-scheme:light; --page:#f9f9f9; --card:#fff; --ink:#191919; --soft:#666; --grid:#e7e7e7; --axis:#c2c2c2; --warn:#fdf0dc; }
+@media (prefers-color-scheme:dark) { :root { color-scheme:dark; --page:#0b0b0b; --card:#191919; --ink:#efefef; --soft:#9c9c9c; --grid:#303030; --axis:#474747; --warn:#3a2c12; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:1040px; margin:0 auto; padding:32px 20px 48px; }
+h1 { font-size:28px; margin:0; } h2 { font-size:19px; margin:32px 0 10px; } p { margin:4px 0 0; }
+.soft { color:var(--soft); } a { color:inherit; }
+#stale { background:var(--warn); padding:10px 14px; border-radius:6px; margin-top:14px; }
+.lines { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:14px; margin-top:22px; }
+.card { background:var(--card); border:1px solid var(--grid); border-radius:8px; padding:16px 18px; }
+.name { display:flex; align-items:center; gap:9px; font-weight:600; }
+.dot { width:14px; height:14px; border-radius:50%; flex:none; border:1px solid var(--axis); }
+.big { font-size:26px; font-weight:600; margin-top:8px; line-height:1.2; }
+.scroll { overflow-x:auto; background:var(--card); border:1px solid var(--grid); border-radius:8px; padding:4px 18px; }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+th { font-weight:400; color:var(--soft); font-size:13px; }
+th,td { text-align:right; padding:9px 0 9px 16px; border-bottom:1px solid var(--grid); white-space:nowrap; }
+tr:last-child td { border-bottom:0; }
+th:nth-child(-n+2),td:nth-child(-n+2) { text-align:left; } th:first-child,td:first-child { padding-left:0; }
+td .name { font-weight:400; }
+.long { font-weight:700; }
+select { font:inherit; padding:8px 10px; border:1px solid var(--axis); border-radius:6px; background:var(--card); color:var(--ink); max-width:100%; margin-bottom:12px; }
+.alert { margin-bottom:10px; }
+.empty { color:var(--soft); padding:10px 0; margin:0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DC rail waits right now</h1>
+  <p class="soft" id="updated">Loading…</p>
+  <p><a href="/history">See the past week</a></p>
+  <p id="stale" hidden></p>
+  <div class="lines" id="lines"></div>
+  <h2>Longest waits compared with the schedule</h2>
+  <div class="scroll" id="longest"></div>
+  <h2><label for="station">Check a station</label></h2>
+  <select id="station"></select>
+  <div class="scroll" id="chosen"></div>
+  <h2>Service alerts</h2>
+  <div id="alerts"></div>
+  <p class="soft" style="margin-top:28px">A wait is the time between the last train and the next one on the same line and direction. A long wait is 5 or more minutes over the scheduled spacing. Next-train times are WMATA estimates.</p>
+  <p class="soft">Independent student project using WMATA transit data. Not affiliated with or endorsed by WMATA.</p>
+</main>
+<script>
+const COLORS = { RED:"#c8102e", ORANGE:"#ed8b00", SILVER:"#a2a4a1", BLUE:"#0072ce", YELLOW:"#ffd100", GREEN:"#00a651" };
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const title = s => s.charAt(0) + s.slice(1).toLowerCase();
+const mins = s => Math.round(s / 60) + " min";
+let data = null, chosen = "";
+try { chosen = localStorage.getItem("station") || ""; } catch {}
+
+function lineName(line, toward) {
+  const n = el("div", "name"), dot = el("span", "dot");
+  dot.style.background = COLORS[line] || "var(--axis)";
+  n.append(dot, el("span", "", title(line) + (toward ? " toward " + toward : "")));
+  return n;
+}
+function lineCard(l) {
+  const c = el("section", "card");
+  let status = "Normal spacing";
+  if (!l.measured) status = "Still measuring";
+  else if (l.long / l.measured >= .25) status = "Widespread long waits";
+  else if (l.long) status = "Some long waits";
+  c.append(lineName(l.line), el("div", "big", status));
+  if (l.measured) {
+    c.append(el("p", "", `Trains every ${mins(l.gap)}, scheduled every ${mins(l.scheduled)}`));
+    c.append(el("p", "soft", `Long waits at ${l.long} of ${l.measured} stops measured`));
+  } else c.append(el("p", "soft", "Needs to see two trains in a row at a station."));
+  return c;
+}
+function table(box, rows, first, empty) {
+  if (!rows.length) return box.replaceChildren(el("p", "empty", empty));
+  const t = el("table"), head = el("tr"), now = data.now;
+  [...(first ? ["Station", "Line"] : ["Line", "Last train"]), "Next train", "Time between trains", "Scheduled"].forEach(h => head.append(el("th", "", h)));
+  t.append(head);
+  rows.forEach(r => {
+    const tr = el("tr"), name = el("td"), next = r.next - now < 60 ? "Now" : "in " + mins(r.next - now);
+    name.append(lineName(r.line, r.toward));
+    const last = r.previous ? (now - r.previous < 60 ? "Just now" : mins(now - r.previous) + " ago") : "\u2013";
+    first ? tr.append(el("td", "", r.station), name) : tr.append(name, el("td", "", last));
+    tr.append(el("td", "", next),
+      el("td", r.extra >= 300 ? "long" : "", r.gap == null ? "\u2013" : mins(r.gap)),
+      el("td", "", r.scheduled == null ? "\u2013" : mins(r.scheduled)));
+    t.append(tr);
+  });
+  box.replaceChildren(t);
+}
+function drawStation() {
+  const rows = data.waits.filter(r => r.station === chosen)
+    .sort((a, b) => a.line.localeCompare(b.line) || a.direction - b.direction);
+  table($("chosen"), rows, false, "No upcoming trains listed for this station.");
+}
+function draw() {
+  const time = data.updated && new Date(data.updated * 1000).toLocaleTimeString([], { hour:"numeric", minute:"2-digit", timeZone:"America/New_York" });
+  $("updated").textContent = time ? `Train data from ${time}. This page updates itself.` : "Fetching the first train data. This can take a minute.";
+  $("stale").hidden = !(data.stale && time);
+  $("stale").textContent = `Train data stopped updating at ${time}, so these waits may be wrong. They should catch up when the feed returns.`;
+  $("lines").replaceChildren(...data.lines.map(lineCard));
+  const longest = data.waits.filter(r => r.extra >= 300).sort((a, b) => b.extra - a.extra).slice(0, 10);
+  table($("longest"), longest, true, data.lines.some(l => l.measured)
+    ? "No waits are 5 or more minutes over schedule." : "Still measuring.");
+
+  const names = [...new Set(data.waits.map(r => r.station))].sort();
+  if (names.length) {
+    if (!names.includes(chosen) && !chosen) chosen = names[0];
+    if (!names.includes(chosen)) names.unshift(chosen);
+    const select = $("station"), old = [...select.options].map(o => o.value);
+    if (old.join("|") !== names.join("|")) select.replaceChildren(...names.map(n => new Option(n, n)));
+    select.value = chosen;
+  }
+  drawStation();
+  $("alerts").replaceChildren(...(data.alerts.length ? data.alerts.map(a => {
+    const c = el("div", "card alert");
+    c.append(el("div", "name", a.type || "Alert"), el("p", "", (a.description || "").trim()));
+    return c;
+  }) : [el("p", "empty", "No rail alerts.")]));
+}
+$("station").onchange = e => {
+  chosen = e.target.value;
+  try { localStorage.setItem("station", chosen); } catch {}
+  drawStation();
+};
+async function refresh() {
+  try {
+    const r = await fetch("/api/live", { headers: { "X-Tracker": "1" } });
+    if (!r.ok) throw new Error();
+    data = await r.json();
+    draw();
+  } catch {
+    $("stale").hidden = false;
+    $("stale").textContent = "Can't reach the tracker. If you are running it yourself, check that its window is still open.";
+  }
+  setTimeout(refresh, data && data.updated ? 15000 : 4000);
+}
+refresh();
+</script>
+</body>
+</html>

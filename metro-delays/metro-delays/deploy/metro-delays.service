@@ -1,0 +1,19 @@
+[Unit]
+Description=DC rail wait tracker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/metro-delays
+EnvironmentFile=/etc/metro-delays.env
+Environment=METRO_DB=/var/lib/metro-delays/metro_data.db
+ExecStart=/opt/metro-delays/.venv/bin/python -m metro live --server
+Restart=always
+RestartSec=10
+# Runs as a throwaway user that can write only to its own data folder.
+DynamicUser=yes
+StateDirectory=metro-delays
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

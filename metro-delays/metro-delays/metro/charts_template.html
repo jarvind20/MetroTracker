@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DC rail wait history</title>
+<style>
+:root { color-scheme: light; --page:#f9f9f9; --card:#fff; --ink:#191919; --soft:#666; --grid:#e7e7e7;
+  --axis:#c2c2c2; --blue:#257de0; --orange:#f47230; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --page:#0b0b0b; --card:#191919; --ink:#efefef;
+  --soft:#9c9c9c; --grid:#303030; --axis:#474747; --blue:#338ced; --orange:#e76624; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:1080px; margin:0 auto; padding:32px 20px 48px; }
+h1 { font-size:28px; margin:0; } h2 { font-size:17px; margin:0; }
+p { margin:4px 0 0; } a { color:var(--blue); } .soft, .sub { color:var(--soft); } .sub { font-size:13px; }
+#note { font-weight:600; }
+.filter { margin:20px 0; }
+select { font:inherit; padding:7px 10px; border:1px solid var(--axis); border-radius:6px; background:var(--card); color:var(--ink); }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:16px; margin-bottom:16px; }
+.tile, .card { background:var(--card); border:1px solid var(--grid); border-radius:8px; padding:18px 20px; min-width:0; }
+.tile b { display:block; font-size:30px; line-height:1.2; font-weight:600; }
+.cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.wide { grid-column:1/-1; }
+@media (max-width:760px) { .cards { grid-template-columns:minmax(0,1fr); } }
+.legend { display:flex; gap:16px; font-size:13px; color:var(--soft); margin-top:8px; }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; }
+.row { display:grid; grid-template-columns:minmax(80px,38%) 1fr; gap:12px; align-items:center; min-height:32px; font-size:14px; }
+.row .track { display:flex; align-items:center; gap:8px; padding-right:48px; border-left:1px solid var(--axis); height:100%; min-height:32px; }
+.row .track > .soft { padding-left:8px; }
+.row .fill { height:18px; min-width:1px; border-radius:0 4px 4px 0; background:var(--blue); flex:none; }
+.plot { position:relative; height:200px; margin:26px 0 0 40px; border-bottom:1px solid var(--axis); }
+.tick { position:absolute; left:0; right:0; border-top:1px solid var(--grid); }
+.tick span { position:absolute; right:100%; margin-right:8px; top:-9px; font-size:12px; color:var(--soft); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.cols { position:absolute; inset:0; display:flex; }
+.col { flex:1; min-width:0; display:flex; align-items:flex-end; justify-content:center; position:relative; }
+.col .fill { width:calc(100% - 2px); max-width:24px; border-radius:4px 4px 0 0; background:var(--blue); position:relative; }
+.col .peak { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); font-size:12px; font-weight:600; white-space:nowrap; }
+.fill.late { background:var(--orange) !important; }
+.names { display:flex; margin:6px 0 0 40px; font-size:12px; color:var(--soft); height:18px; }
+.names span { flex:1; min-width:0; display:flex; justify-content:center; white-space:nowrap; overflow:visible; }
+.axis { text-align:center; margin-left:40px; }
+[tabindex]:hover .fill, [tabindex]:focus-visible .fill { filter:brightness(1.15); }
+[tabindex]:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+details { margin-top:14px; font-size:13px; } summary { cursor:pointer; color:var(--soft); }
+table { border-collapse:collapse; width:100%; margin-top:8px; font-variant-numeric:tabular-nums; }
+th, td { text-align:right; padding:4px 0; border-bottom:1px solid var(--grid); } th:first-child, td:first-child { text-align:left; }
+#tip { position:fixed; pointer-events:none; background:var(--ink); color:var(--page); padding:7px 10px; border-radius:6px; font-size:13px; max-width:240px; z-index:9; }
+#tip b { display:block; font-size:15px; } #tip span { display:block; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DC rail wait history</h1>
+  <p class="soft" id="updated"></p>
+  <p id="note"></p>
+  <p id="home" hidden><a href="/">See live waits</a></p>
+  <div class="filter"><label>Line <select id="line"></select></label></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="cards" id="cards"></div>
+  <p class="sub" style="margin-top:24px">Independent student project using WMATA transit data. Not affiliated with or endorsed by WMATA. Times are estimates.</p>
+</main>
+<div id="tip" hidden></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const pct = v => v.toFixed(1) + "%", num = v => v.toLocaleString("en-US");
+const tip = $("tip");
+
+function hover(node, lines) {
+  node.tabIndex = 0;
+  node.setAttribute("aria-label", lines.join(", "));
+  node.setAttribute("role", "img");
+  const show = (x, y) => {
+    tip.replaceChildren(...lines.map((t, i) => el(i ? "span" : "b", "", t)));
+    tip.hidden = false;
+    tip.style.left = Math.max(8, Math.min(x + 12, innerWidth - tip.offsetWidth - 8)) + "px";
+    tip.style.top = Math.max(8, y - tip.offsetHeight - 12) + "px";
+  };
+  node.onpointermove = e => show(e.clientX, e.clientY);
+  node.onfocus = () => { const r = node.getBoundingClientRect(); show(r.left + r.width / 2, r.top + 20); };
+  node.onpointerleave = node.onblur = () => { tip.hidden = true; };
+}
+const describe = (d, isRate) => !isRate ? [num(d.value) + " arrivals", d.tip]
+  : d.value == null ? [d.n ? "Too few arrivals" : "No data", d.tip, num(d.n) + " arrivals"]
+  : [pct(d.value) + " long waits", d.tip, num(d.n) + " arrivals"];
+
+function card(title, sub, wide) {
+  const c = el("section", "card" + (wide ? " wide" : ""));
+  c.append(el("h2", "", title), el("p", "sub", sub));
+  $("cards").append(c);
+  return c;
+}
+function table(c, rows, isRate, first) {
+  const d = el("details"), t = el("table"), head = el("tr");
+  [first, ...(isRate ? ["Long waits", "Arrivals"] : ["Arrivals"])].forEach(h => head.append(el("th", "", h)));
+  t.append(head);
+  rows.forEach(r => {
+    const tr = el("tr");
+    const cells = isRate ? [r.tip, r.value == null ? "\u2013" : pct(r.value), num(r.n)] : [r.tip, num(r.value)];
+    cells.forEach(x => tr.append(el("td", "", x)));
+    t.append(tr);
+  });
+  d.append(el("summary", "", "Show as table"), t);
+  c.append(d);
+}
+function rowsChart(c, rows, first) {
+  const usable = rows.filter(r => r.value != null);
+  if (!usable.length) return c.append(el("p", "soft", "Nothing to show yet."));
+  const max = Math.max(...usable.map(r => r.value), 1);
+  const box = el("div"); box.style.marginTop = "14px";
+  rows.forEach(r => {
+    const row = el("div", "row"), track = el("div", "track");
+    if (r.value != null) { const f = el("div", "fill"); f.style.width = 100 * r.value / max + "%"; track.append(f); }
+    track.append(el("span", r.value == null ? "soft" : "", r.value == null ? "Too few" : pct(r.value)));
+    row.append(el("span", "", r.label), track);
+    hover(row, describe(r, true));
+    box.append(row);
+  });
+  c.append(box);
+  table(c, rows, true, first);
+}
+function colsChart(c, rows, isRate, axis, first) {
+  const values = rows.map(r => r.value ?? 0), max = Math.max(...values);
+  if (isRate && rows.every(r => r.value == null)) return c.append(el("p", "soft", "Nothing to show yet."));
+  const raw = Math.max(max, 4) / 4, p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw), top = step * Math.ceil(Math.max(max, step) / step);
+  const plot = el("div", "plot"), cols = el("div", "cols"), names = el("div", "names");
+  for (let t = 0; t <= top + 1e-9; t += step) {
+    const g = el("div", "tick"); g.style.bottom = 100 * t / top + "%";
+    if (t === 0) g.style.borderColor = "transparent";
+    g.append(el("span", "", isRate ? +t.toFixed(2) + "%" : t && top >= 10000 ? t / 1000 + "K" : num(t)));
+    plot.append(g);
+  }
+  const every = rows.length === 24 ? 4 : isRate ? Math.ceil(rows.length / 5) : 1, peak = values.indexOf(max);
+  rows.forEach((r, i) => {
+    const col = el("div", "col");
+    if (r.value) {
+      const f = el("div", "fill" + (r.late ? " late" : "")); f.style.height = 100 * r.value / top + "%";
+      if (i === peak) f.append(el("span", "peak", isRate ? pct(r.value) : num(r.value)));
+      col.append(f);
+    }
+    hover(col, describe(r, isRate));
+    cols.append(col);
+    names.append(el("span", "", i % every ? "" : r.label));
+  });
+  plot.append(cols);
+  c.append(plot, names);
+  if (axis) c.append(el("p", "sub axis", axis));
+  table(c, rows, isRate, first);
+}
+
+function render(name) {
+  const v = D.views[name];
+  tip.hidden = true;
+  const m = v.median, size = Math.abs(m).toFixed(1);
+  const typical = size === "0.0" ? "As scheduled" : size + " min " + (m < 0 ? "shorter" : "longer");
+  $("tiles").replaceChildren(...[
+    ["Waits 5+ minutes too long", pct(v.late)], ["Typical wait", typical],
+    ["Arrivals measured", num(v.arrivals)], ["Days with data", num(v.days)],
+  ].map(([k, x]) => { const t = el("div", "tile"); t.append(el("span", "soft", k), el("b", "", x)); return t; }));
+  $("cards").replaceChildren();
+
+  colsChart(card("Long waits by hour", "Share of trains that came 5+ minutes later than the scheduled spacing", true), v.hours, true, "", "Hour");
+  if (name === "All lines")
+    rowsChart(card("Long waits by line", "Share of trains 5+ minutes over the scheduled spacing"), D.lines, "Line");
+  const d = card("How long waits run", "Trains by wait compared with the scheduled spacing", name !== "All lines");
+  const legend = el("div", "legend");
+  [["blue", "Under 5 minutes extra"], ["orange", "5+ minutes extra"]].forEach(([color, text]) => {
+    const s = el("span"), i = el("i"); i.style.background = `var(--${color})`; s.append(i, text); legend.append(s);
+  });
+  d.append(legend);
+  colsChart(d, v.delays, false, "Extra minutes (negative is shorter)", "Extra wait");
+  rowsChart(card("Stations with the most long waits", `Highest share 5+ minutes over, up to 10 stations with ${D.min}+ arrivals`, v.days < 2), v.stations, "Station");
+  if (v.days > 1)
+    colsChart(card("Long waits by day", "Share of trains 5+ minutes over the scheduled spacing"), v.daily, true, "", "Day");
+}
+
+$("updated").textContent = "Updated " + D.updated;
+$("note").textContent = D.note;
+$("home").hidden = !D.home;
+Object.keys(D.views).forEach(n => $("line").append(new Option(n, n)));
+$("line").onchange = e => render(e.target.value);
+render("All lines");
+</script>
+</body>
+</html>
